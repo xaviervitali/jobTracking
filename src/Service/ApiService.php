@@ -180,7 +180,8 @@ class ApiService
         }
     }
 
-    private function getFranceTravailAccessToken(): string
+    /** Public et statique pour être réutilisé par JobUrlImporter (lecture d'une offre par son id). */
+    public static function getFranceTravailAccessToken(): string
     {
         $url = 'https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=partenaire';
 

@@ -6,6 +6,8 @@ use App\Entity\CV;
 use App\Repository\CVRepository;
 use App\Repository\UserRepository;
 use App\Service\ApiService;
+use App\Service\JobImportException;
+use App\Service\JobUrlImporter;
 use App\Service\MistralAiService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -84,6 +86,25 @@ final class ApiController extends AbstractController
         $results = $apiService->getUserApiJobResults();
 
         return $this->json(['jobs' => $results]);
+    }
+
+    #[Route('/job_import', name: 'api_job_import', methods: ['POST'])]
+    public function importJobFromUrl(Request $request, JobUrlImporter $importer): JsonResponse
+    {
+        $data = json_decode($request->getContent(), true);
+        $url = is_array($data) ? ($data['url'] ?? null) : null;
+
+        if (!is_string($url) || trim($url) === '') {
+            return $this->json(['error' => 'Le paramètre url est requis.'], 400);
+        }
+
+        try {
+            return $this->json($importer->import($url));
+        } catch (\InvalidArgumentException $e) {
+            return $this->json(['error' => $e->getMessage()], 400);
+        } catch (JobImportException $e) {
+            return $this->json(['error' => $e->getMessage()], 422);
+        }
     }
 
     #[Route('/generate_cover_letter', name: 'api_generate_cover_letter', methods: ['POST'])]
