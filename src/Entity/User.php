@@ -24,7 +24,8 @@ use Symfony\Component\Validator\Constraints as Assert;
     denormalizationContext: ['groups' => ['user:write']],
     operations: [
         new Get(security: "is_granted('ROLE_USER') and object == user"),
-        new Patch(security: "is_granted('ROLE_USER') and object == user", processor: UserStateProcessor::class),
+        // Le PATCH ne change que le nom : mot de passe via POST /api/me/password (qui vérifie l'actuel).
+        new Patch(security: "is_granted('ROLE_USER') and object == user", denormalizationContext: ['groups' => ['user:update']]),
         new Post(security: "is_granted('PUBLIC_ACCESS')", processor: UserStateProcessor::class),
     ]
 )]
@@ -59,12 +60,12 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     private ?string $plainPassword = null;
 
     #[ORM\Column(length: 255)]
-    #[Groups(["user:read", "user:write"])]
+    #[Groups(["user:read", "user:write", "user:update"])]
     #[Assert\NotBlank]
     private ?string $firstname = null;
 
     #[ORM\Column(length: 255)]
-    #[Groups(["user:read", "user:write"])]
+    #[Groups(["user:read", "user:write", "user:update"])]
     #[Assert\NotBlank]
     private ?string $lastname = null;
 

@@ -17,12 +17,39 @@ use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Cache\CacheInterface;
 
 #[Route('/api')]
 final class ApiController extends AbstractController
 {
+    /** Changement de mot de passe : le mot de passe actuel est exigé. */
+    #[Route('/me/password', name: 'api_me_password', methods: ['POST'])]
+    public function changePassword(Request $request, UserPasswordHasherInterface $hasher, EntityManagerInterface $em): JsonResponse
+    {
+        /** @var User $user */
+        $user = $this->getUser();
+        $body = json_decode($request->getContent(), true) ?: [];
+        $current = (string) ($body['currentPassword'] ?? '');
+        $new = (string) ($body['newPassword'] ?? '');
+
+        if (!$hasher->isPasswordValid($user, $current)) {
+            return $this->json(['error' => 'Mot de passe actuel incorrect.'], 400);
+        }
+        if (mb_strlen($new) < 8) {
+            return $this->json(['error' => 'Le nouveau mot de passe doit faire au moins 8 caractères.'], 400);
+        }
+        if ($new === $current) {
+            return $this->json(['error' => 'Le nouveau mot de passe doit être différent de l\'actuel.'], 400);
+        }
+
+        $user->setPassword($hasher->hashPassword($user, $new));
+        $em->flush();
+
+        return $this->json(['success' => true]);
+    }
+
     #[Route('/cv', name: 'api_cv_list', methods: ['GET'])]
     public function getCvList(CVRepository $cvRepository, Security $security): JsonResponse
     {
