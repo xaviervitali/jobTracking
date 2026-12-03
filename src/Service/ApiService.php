@@ -15,13 +15,39 @@ use Symfony\Component\Serializer\Mapping\Factory\ClassMetadataFactory;
 
 class ApiService
 {
+    /** Nombre maximum de mots-clés recherchés (chaque mot-clé = un appel par API). */
+    public const MAX_KEYWORDS = 5;
+
+    private ?string $franceTravailToken = null;
+
     public function __construct(private JobSearchSettings $userApiSettings, private CacheInterface $cache)
     {
     }
-    public function getJoobleJobs()
+
+    /**
+     * Les mots-clés sont séparés par des virgules : "développeur angular, développeur php".
+     * Les API exigent tous les mots d'une même recherche (ET), donc on lance une recherche
+     * par mot-clé et on fusionne les résultats (OU entre les mots-clés).
+     *
+     * @return string[]
+     */
+    public static function splitKeywords(?string $what): array
+    {
+        $keywords = [];
+        foreach (explode(',', (string) $what) as $keyword) {
+            $keyword = trim(preg_replace('/\s+/u', ' ', $keyword));
+            if ($keyword !== '' && !isset($keywords[mb_strtolower($keyword)])) {
+                $keywords[mb_strtolower($keyword)] = $keyword;
+            }
+        }
+
+        return array_slice(array_values($keywords), 0, self::MAX_KEYWORDS);
+    }
+
+    public function getJoobleJobs(?string $what = null)
     {
         $params = [
-            'keywords' => $this->userApiSettings->getWhat(),
+            'keywords' => $what ?? $this->userApiSettings->getWhat(),
             'location' => $this->userApiSettings->getCity()->getZipCode(),
             'radius' => $this->userApiSettings->getDistance(),
             "companysearch" => "false",
@@ -57,13 +83,13 @@ class ApiService
         }, $response['jobs']);
     }
 
-    public function getAdzunaJobs(): array
+    public function getAdzunaJobs(?string $what = null): array
     {
         $maxOldDays = intval($this->userApiSettings->getMaxDaysOld()) ?? 8;
 
         $params = [
             'results_per_page' => 50,
-            'what' => $this->userApiSettings->getWhat(),
+            'what' => $what ?? $this->userApiSettings->getWhat(),
             'where' => $this->userApiSettings->getCity()->getZipCode(),
             'what_exclude' => $this->userApiSettings->getWhatExclude(),
             'sort_by' => 'date',
@@ -104,13 +130,13 @@ class ApiService
         );
     }
 
-    public function getFranceTravailJobs(): array
+    public function getFranceTravailJobs(?string $what = null): array
     {
 
         $ftMaxOlDays = [1, 3, 7, 14];
 
         $params = [
-            'motsCles' => $this->userApiSettings->getWhat(),      // Mot clé de recherche
+            'motsCles' => $what ?? $this->userApiSettings->getWhat(),      // Mot clé de recherche
             'commune' => $this->userApiSettings->getCity()->getInseeCode(),     // Localisation
             'what_exclude' => $this->userApiSettings->getWhatExclude(),
             'distance' => $this->userApiSettings->getDistance(),
@@ -122,7 +148,8 @@ class ApiService
         $url = 'https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search';
         $headers = [
             'Accept' => 'application/json',
-            'Authorization' => 'Bearer ' . $this->getFranceTravailAccessToken()
+            // Un seul jeton pour toutes les recherches (une par mot-clé).
+            'Authorization' => 'Bearer ' . ($this->franceTravailToken ??= $this->getFranceTravailAccessToken())
         ];
 
 
@@ -214,83 +241,54 @@ class ApiService
 
     public function getUserApiJobResults()
     {
-
-        $response = [];
-
         $classMetadataFactory = new ClassMetadataFactory(new AttributeLoader());
         $normalizers = new ObjectNormalizer($classMetadataFactory);
         $serializer = new Serializer([$normalizers]);
-        // Sérialiser l'entité
         $serializedUserjobApiSettings = $serializer->normalize($this->userApiSettings, null, ['groups' => ['apiSettingsGroup']]);
-        // Calcul du nombre de secondes jusqu'à minuit
-        $now = new DateTime();
-        $midnight = new DateTime('tomorrow midnight');
-        $secondsUntilMidnight = $midnight->getTimestamp() - $now->getTimestamp();
 
-        $cacheKey = 'user_api_' . $this->userApiSettings->getUser()->getId();
+        $secondsUntilMidnight = (new DateTime('tomorrow midnight'))->getTimestamp() - (new DateTime())->getTimestamp();
 
-        $cachedData = $this->cache->get($cacheKey, function (ItemInterface $item) use ($secondsUntilMidnight, $response, $serializedUserjobApiSettings) {
+        // Les paramètres font partie de la clé : modifier sa recherche crée une nouvelle
+        // entrée en cache au lieu de rappeler les API à chaque requête jusqu'à minuit.
+        $cacheKey = 'user_api_' . $this->userApiSettings->getUser()->getId() . '_' . md5(json_encode($serializedUserjobApiSettings));
+
+        $jobs = $this->cache->get($cacheKey, function (ItemInterface $item) use ($secondsUntilMidnight) {
             $item->expiresAfter($secondsUntilMidnight);
+
+            $keywords = self::splitKeywords($this->userApiSettings->getWhat()) ?: [''];
+            $response = [];
+
             foreach ($this->userApiSettings->getJobApiServices() as $userJobApiService) {
                 $functionName = $userJobApiService->getFunctionName();
-                $apiName = $userJobApiService->getName();
 
-                if (method_exists($this, $functionName)) {
-                    $response = array_merge($response, $this->{$functionName}());
-                } else {
-                    // Gérer l'erreur si la méthode n'existe pas
-                    $response[] = [$apiName => 'Méthode inexistante: ' . $functionName];
+                if (!method_exists($this, $functionName)) {
+                    $response[] = [$userJobApiService->getName() => 'Méthode inexistante: ' . $functionName];
+                    continue;
+                }
+
+                foreach ($keywords as $keyword) {
+                    foreach ($this->{$functionName}($keyword) as $job) {
+                        // Une même offre peut ressortir pour plusieurs mots-clés.
+                        $key = ($job['source'] ?? '') . '|' . ($job['id'] ?? $job['link'] ?? count($response));
+                        $response[$key] ??= $job;
+                    }
                 }
             }
 
-            // Retourner les paramètres et la réponse de l'API
-            return [
-                'params' => $serializedUserjobApiSettings,
-                'response' => $response,
-            ];
+            return array_values($response);
         });
 
-        // Comparer les paramètres actuels avec ceux en cache
-        if (isset($cachedData['params']) && $cachedData['params'] !== $serializedUserjobApiSettings) {
+        $jobs = array_values(array_filter($jobs, fn ($job) => isset($job['created'])));
 
-            foreach ($this->userApiSettings->getJobApiServices() as $userJobApiService) {
+        usort($jobs, fn ($jobA, $jobB) => $jobB['created'] <=> $jobA['created']);
 
-                $functionName = $userJobApiService->getFunctionName();
-                $apiName = $userJobApiService->getName();
+        return array_map(function ($job) {
+            $job['created'] = $job['created']->format('d/m/y');
 
-                if (method_exists($this, $functionName)) {
-
-                    $response = array_merge($response, $this->{$functionName}());
-                } else {
-                    // Gérer l'erreur si la méthode n'existe pas
-                    $response[] = [$apiName => 'Méthode inexistante: ' . $functionName];
-                }
-
-                $cachedData = [
-                    'params' => $serializedUserjobApiSettings,
-                    'response' => $response,
-                ];
-            }
-        }
-
-        usort($cachedData['response'], function ($jobA, $jobB) {
-            if ($jobA['created'] == $jobB['created']) {
-                return 0;
-            }
-
-            return ($jobA['created'] < $jobB['created']) ? 1 : -1;
-        });
-
-        $apiResponse = array_map(
-            function ($job) {
-                $job['created'] = $job['created']->format('d/m/y');
-                return $job;
-            }
-            ,
-            $cachedData['response']
-        );
-        return $apiResponse;
+            return $job;
+        }, $jobs);
     }
+
     private function findClosestValue($value, $array)
     {
         $closest = null;
