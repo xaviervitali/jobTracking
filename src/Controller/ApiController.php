@@ -5,7 +5,9 @@ namespace App\Controller;
 use App\Entity\CV;
 use App\Repository\CVRepository;
 use App\Repository\UserRepository;
+use App\Entity\User;
 use App\Service\ApiService;
+use App\Service\LinkedInApplicationsImporter;
 use App\Service\MistralAiService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -84,6 +86,24 @@ final class ApiController extends AbstractController
         $results = $apiService->getUserApiJobResults();
 
         return $this->json(['jobs' => $results]);
+    }
+
+    /** Import de l'historique des candidatures depuis l'export de données LinkedIn (CSV ou .zip). */
+    #[Route('/job_import/linkedin', name: 'api_job_import_linkedin', methods: ['POST'])]
+    public function importLinkedInApplications(Request $request, Security $security, LinkedInApplicationsImporter $importer): JsonResponse
+    {
+        $user = $security->getUser();
+        if (!$user instanceof User) {
+            return $this->json(['error' => 'Utilisateur introuvable.'], 403);
+        }
+
+        $files = $request->files->get('files') ?? [];
+        $files = array_values(array_filter(is_array($files) ? $files : [$files], fn ($f) => $f && $f->isValid()));
+        if (!$files) {
+            return $this->json(['error' => 'Envoie le fichier « Job Applications.csv » ou l\'archive .zip de ton export LinkedIn.'], 400);
+        }
+
+        return $this->json($importer->import($user, $files));
     }
 
     #[Route('/generate_cover_letter', name: 'api_generate_cover_letter', methods: ['POST'])]
