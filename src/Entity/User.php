@@ -59,6 +59,13 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     #[Groups(["user:write"])]
     private ?string $plainPassword = null;
 
+    /**
+     * Clé API Anthropic personnelle, chiffrée (voir ApiKeyCipher). Jamais sérialisée :
+     * aucun groupe, et seuls ses 4 derniers caractères sont exposés par /api/me/api_key.
+     */
+    #[ORM\Column(name: 'anthropic_api_key_encrypted', type: 'text', nullable: true)]
+    private ?string $anthropicApiKeyEncrypted = null;
+
     #[ORM\Column(length: 255)]
     #[Groups(["user:read", "user:write", "user:update"])]
     #[Assert\NotBlank]
@@ -430,4 +437,16 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     }
 
 
+
+    public function getAnthropicApiKeyEncrypted(): ?string
+    {
+        return $this->anthropicApiKeyEncrypted;
+    }
+
+    public function setAnthropicApiKeyEncrypted(?string $value): static
+    {
+        $this->anthropicApiKeyEncrypted = $value;
+
+        return $this;
+    }
 }

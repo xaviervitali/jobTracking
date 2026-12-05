@@ -6,6 +6,7 @@ use App\Entity\CV;
 use App\Repository\CVRepository;
 use App\Repository\UserRepository;
 use App\Entity\User;
+use App\Service\ApiKeyCipher;
 use App\Service\ApiService;
 use App\Service\ApplicationPreparer;
 use App\Service\JobImportException;
@@ -50,6 +51,63 @@ final class ApiController extends AbstractController
         $em->flush();
 
         return $this->json(['success' => true]);
+    }
+
+    /** État de la clé API Anthropic personnelle : jamais la clé elle-même, seulement sa fin. */
+    #[Route('/me/api_key', name: 'api_me_api_key', methods: ['GET'])]
+    public function getApiKey(ApiKeyCipher $cipher, CoverLetterWriter $writer): JsonResponse
+    {
+        /** @var User $user */
+        $user = $this->getUser();
+        $stored = $user->getAnthropicApiKeyEncrypted();
+        $plain = ($stored && $cipher->isConfigured()) ? $cipher->decrypt($stored) : null;
+
+        return $this->json([
+            'configured' => $plain !== null,
+            'last4' => $plain !== null ? substr($plain, -4) : null,
+            'available' => $cipher->isConfigured(),
+            'lettersRemainingToday' => $writer->remainingToday($user),
+        ]);
+    }
+
+    /** Enregistre la clé après l'avoir fait vérifier par l'API Anthropic. */
+    #[Route('/me/api_key', name: 'api_me_api_key_save', methods: ['PUT'])]
+    public function saveApiKey(Request $request, ApiKeyCipher $cipher, CoverLetterWriter $writer, EntityManagerInterface $em): JsonResponse
+    {
+        if (!$cipher->isConfigured()) {
+            return $this->json(['error' => 'L\'enregistrement de clés n\'est pas activé sur ce serveur.'], 503);
+        }
+        $body = json_decode($request->getContent(), true) ?: [];
+        $key = trim((string) ($body['apiKey'] ?? ''));
+        if (!preg_match('/^sk-ant-[A-Za-z0-9_\-]{20,300}$/', $key)) {
+            return $this->json(['error' => 'Ce n\'est pas une clé API Anthropic (elle commence par « sk-ant- »).'], 400);
+        }
+
+        try {
+            $writer->validateKey($key);
+        } catch (CoverLetterException $e) {
+            return $this->json(['error' => $e->getMessage()], 400);
+        }
+
+        /** @var User $user */
+        $user = $this->getUser();
+        $user->setAnthropicApiKeyEncrypted($cipher->encrypt($key));
+        $em->flush();
+
+        return $this->json(['configured' => true, 'last4' => substr($key, -4), 'available' => true,
+            'lettersRemainingToday' => $writer->remainingToday($user)]);
+    }
+
+    #[Route('/me/api_key', name: 'api_me_api_key_delete', methods: ['DELETE'])]
+    public function deleteApiKey(CoverLetterWriter $writer, ApiKeyCipher $cipher, EntityManagerInterface $em): JsonResponse
+    {
+        /** @var User $user */
+        $user = $this->getUser();
+        $user->setAnthropicApiKeyEncrypted(null);
+        $em->flush();
+
+        return $this->json(['configured' => false, 'last4' => null, 'available' => $cipher->isConfigured(),
+            'lettersRemainingToday' => $writer->remainingToday($user)]);
     }
 
     #[Route('/cv', name: 'api_cv_list', methods: ['GET'])]

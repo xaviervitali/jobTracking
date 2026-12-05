@@ -5,8 +5,10 @@
 # https://symfony.com/doc/current/best_practices.html#use-parameters-for-application-configuration
 parameters:
     # Plafonds quotidiens de lettres générées par Claude (modifiables dans .env.local du serveur).
-    env(CLAUDE_DAILY_LIMIT_PER_USER): '10'
+    # Clé du serveur : quota d'essai par utilisateur et plafond global. Clé personnelle : limite de sécurité.
+    env(CLAUDE_DAILY_LIMIT_PER_USER): '3'
     env(CLAUDE_DAILY_LIMIT_TOTAL): '30'
+    env(CLAUDE_DAILY_LIMIT_OWN_KEY): '50'
 
 services:
     # default configuration for services in *this* file
@@ -36,3 +38,8 @@ services:
             $apiKey: '%env(default::ANTHROPIC_API_KEY)%'
             $dailyLimitPerUser: '%env(int:CLAUDE_DAILY_LIMIT_PER_USER)%'
             $dailyLimitTotal: '%env(int:CLAUDE_DAILY_LIMIT_TOTAL)%'
+            $dailyLimitOwnKey: '%env(int:CLAUDE_DAILY_LIMIT_OWN_KEY)%'
+
+    App\Service\ApiKeyCipher:
+        arguments:
+            $encryptionKey: '%env(default::APP_ENCRYPTION_KEY)%'
