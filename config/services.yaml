@@ -4,6 +4,9 @@
 # Put parameters here that don't need to change on each machine where the app is deployed
 # https://symfony.com/doc/current/best_practices.html#use-parameters-for-application-configuration
 parameters:
+    # Plafonds quotidiens de lettres générées par Claude (modifiables dans .env.local du serveur).
+    env(CLAUDE_DAILY_LIMIT_PER_USER): '10'
+    env(CLAUDE_DAILY_LIMIT_TOTAL): '30'
 
 services:
     # default configuration for services in *this* file
@@ -23,3 +26,13 @@ services:
     App\State\UserStateProcessor:
         bind:
             $innerProcessor: '@api_platform.doctrine.orm.state.persist_processor'
+
+    App\Service\ApplicationPreparer:
+        arguments:
+            $cvDirectory: '%kernel.project_dir%/public/uploads/cv'
+
+    App\Service\CoverLetterWriter:
+        arguments:
+            $apiKey: '%env(default::ANTHROPIC_API_KEY)%'
+            $dailyLimitPerUser: '%env(int:CLAUDE_DAILY_LIMIT_PER_USER)%'
+            $dailyLimitTotal: '%env(int:CLAUDE_DAILY_LIMIT_TOTAL)%'

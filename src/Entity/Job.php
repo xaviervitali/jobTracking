@@ -83,6 +83,11 @@ class Job
     #[Groups(["job:read", "job:write"])]
     private ?string $url = null;
 
+    /** Lettre de motivation envoyée (colonne déjà présente en base). */
+    #[ORM\Column(type: Types::TEXT, nullable: true)]
+    #[Groups(["job:read", "job:write"])]
+    private ?string $coverLetter = null;
+
 
 
 
@@ -230,4 +235,16 @@ class Job
     }
 
 
+
+    public function getCoverLetter(): ?string
+    {
+        return $this->coverLetter;
+    }
+
+    public function setCoverLetter(?string $coverLetter): static
+    {
+        $this->coverLetter = $coverLetter;
+
+        return $this;
+    }
 }

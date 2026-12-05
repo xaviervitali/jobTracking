@@ -7,10 +7,12 @@ use App\Repository\CVRepository;
 use App\Repository\UserRepository;
 use App\Entity\User;
 use App\Service\ApiService;
+use App\Service\ApplicationPreparer;
 use App\Service\JobImportException;
 use App\Service\JobUrlImporter;
 use App\Service\LinkedInApplicationsImporter;
-use App\Service\MistralAiService;
+use App\Service\CoverLetterException;
+use App\Service\CoverLetterWriter;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Bundle\SecurityBundle\Security;
@@ -154,10 +156,33 @@ final class ApiController extends AbstractController
         return $this->json($importer->import($user, $files));
     }
 
-    #[Route('/generate_cover_letter', name: 'api_generate_cover_letter', methods: ['POST'])]
-    public function generateCoverLetter(Security $security, CVRepository $cvRepository, Request $request, ParameterBagInterface $params, MistralAiService $mistralAiService): JsonResponse
+    /**
+     * Prépare une candidature à une offre : description complète, CV le plus pertinent
+     * et lettre de motivation. Rien n'est envoyé : l'utilisateur relit puis postule lui-même.
+     */
+    #[Route('/application/prepare', name: 'api_application_prepare', methods: ['POST'])]
+    public function prepareApplication(Request $request, ApplicationPreparer $preparer): JsonResponse
     {
-        $data = json_decode($request->getContent(), true);
+        /** @var User $user */
+        $user = $this->getUser();
+        $body = json_decode($request->getContent(), true) ?: [];
+        $title = trim((string) ($body['title'] ?? ''));
+        $company = trim((string) ($body['company'] ?? ''));
+        $description = (string) ($body['description'] ?? '');
+        $url = isset($body['url']) && preg_match('#^https?://#i', (string) $body['url']) ? (string) $body['url'] : null;
+        $cvId = isset($body['cv']) && is_numeric($body['cv']) ? (int) $body['cv'] : null;
+
+        if ($title === '') {
+            return $this->json(['error' => 'Le titre de l\'offre est requis.'], 400);
+        }
+
+        return $this->json($preparer->prepare($user, $title, $company, $description, $url, $cvId));
+    }
+
+    #[Route('/generate_cover_letter', name: 'api_generate_cover_letter', methods: ['POST'])]
+    public function generateCoverLetter(Security $security, CVRepository $cvRepository, Request $request, ParameterBagInterface $params, CoverLetterWriter $writer): JsonResponse
+    {
+        $data = json_decode($request->getContent(), true) ?: [];
         $jobDescription = $data['jobDescription'] ?? null;
         $cvId = $data['cv'] ?? null;
 
@@ -176,10 +201,12 @@ final class ApiController extends AbstractController
         }
 
         try {
-            $coverLetter = $mistralAiService->generateCoverLetter($jobDescription, $cvFilePath);
+            $coverLetter = $writer->write($this->getUser(), (string) ($data['title'] ?? ''), (string) ($data['company'] ?? ''),
+                (string) $jobDescription, $writer->extractCvText($cvFilePath));
+
             return $this->json(['coverLetter' => $coverLetter]);
-        } catch (\Exception $e) {
-            return $this->json(['error' => $e->getMessage()], 500);
+        } catch (CoverLetterException $e) {
+            return $this->json(['error' => $e->getMessage()], 503);
         }
     }
 }
