@@ -9,6 +9,12 @@ parameters:
     env(CLAUDE_DAILY_LIMIT_PER_USER): '3'
     env(CLAUDE_DAILY_LIMIT_TOTAL): '30'
     env(CLAUDE_DAILY_LIMIT_OWN_KEY): '50'
+    # Vides par défaut : sans clé serveur, seules les clés personnelles servent ; sans clé de chiffrement, elles sont désactivées.
+    env(ANTHROPIC_API_KEY): ''
+    env(APP_ENCRYPTION_KEY): ''
+    # Modèles utilisés avec les clés personnelles OpenAI et Mistral.
+    env(OPENAI_MODEL): 'gpt-5-mini'
+    env(MISTRAL_MODEL): 'mistral-medium-latest'
 
 services:
     # default configuration for services in *this* file
@@ -35,11 +41,13 @@ services:
 
     App\Service\CoverLetterWriter:
         arguments:
-            $apiKey: '%env(default::ANTHROPIC_API_KEY)%'
+            $apiKey: '%env(ANTHROPIC_API_KEY)%'
             $dailyLimitPerUser: '%env(int:CLAUDE_DAILY_LIMIT_PER_USER)%'
             $dailyLimitTotal: '%env(int:CLAUDE_DAILY_LIMIT_TOTAL)%'
             $dailyLimitOwnKey: '%env(int:CLAUDE_DAILY_LIMIT_OWN_KEY)%'
+            $openAiModel: '%env(OPENAI_MODEL)%'
+            $mistralModel: '%env(MISTRAL_MODEL)%'
 
     App\Service\ApiKeyCipher:
         arguments:
-            $encryptionKey: '%env(default::APP_ENCRYPTION_KEY)%'
+            $encryptionKey: '%env(APP_ENCRYPTION_KEY)%'

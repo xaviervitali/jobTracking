@@ -1,5 +1,9 @@
 framework:
     cache:
+        # Hors de var/cache : le déploiement vide var/cache/prod (conteneur, routes), mais doit garder
+        # les données mises en cache (offres du jour, lettres générées, compteurs de quota).
+        directory: '%kernel.project_dir%/var/app-cache'
+
         # Unique name of your app: used to compute stable namespaces for cache keys.
         #prefix_seed: your_vendor_name/app_name
 

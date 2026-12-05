@@ -37,9 +37,9 @@ class ApplicationPreparer
     }
 
     /**
-     * @return array{description: string, cv: ?array{id: int, title: string}, cvs: list<array{id: int, title: string, score: int}>, coverLetter: ?string, letterError: ?string, lettersRemainingToday: int}
+     * @return array{description: string, cv: ?array{id: int, title: string}, cvs: list<array{id: int, title: string, score: int}>, coverLetter: ?string, letterError: ?string, letterAvailable: bool, lettersRemainingToday: int}
      */
-    public function prepare(User $user, string $title, string $company, string $description, ?string $url, ?int $cvId): array
+    public function prepare(User $user, string $title, string $company, string $description, ?string $url, ?int $cvId, bool $withLetter = true): array
     {
         $description = $this->completeDescription(trim($description), $url);
 
@@ -61,7 +61,11 @@ class ApplicationPreparer
 
         $coverLetter = null;
         $letterError = null;
-        if ($chosen) {
+        // Sans clé (ni personnelle ni serveur), ou si l'utilisateur n'en veut pas, on prépare sans lettre.
+        $letterAvailable = $this->letterWriter->isAvailable($user);
+        if (!$withLetter || !$letterAvailable) {
+            // rien à générer
+        } elseif ($chosen) {
             try {
                 $coverLetter = $this->letterWriter->write($user, $title, $company, $description, $this->cvText($chosen));
             } catch (CoverLetterException $e) {
@@ -85,6 +89,7 @@ class ApplicationPreparer
             ], $ranked),
             'coverLetter' => $coverLetter,
             'letterError' => $letterError,
+            'letterAvailable' => $letterAvailable,
             'lettersRemainingToday' => $this->letterWriter->remainingToday($user),
         ];
     }

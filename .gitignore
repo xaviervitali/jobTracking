@@ -67,3 +67,4 @@ dump.html
 .vscode
 .claude
 .vscode/sftp.json
+/var/app-cache/

@@ -15,6 +15,7 @@ use App\Service\LinkedInApplicationsImporter;
 use App\Service\CoverLetterException;
 use App\Service\CoverLetterWriter;
 use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
@@ -53,24 +54,17 @@ final class ApiController extends AbstractController
         return $this->json(['success' => true]);
     }
 
-    /** État de la clé API Anthropic personnelle : jamais la clé elle-même, seulement sa fin. */
+    /** État de la clé API personnelle (Claude, ChatGPT ou Mistral) : jamais la clé elle-même, seulement sa fin. */
     #[Route('/me/api_key', name: 'api_me_api_key', methods: ['GET'])]
     public function getApiKey(ApiKeyCipher $cipher, CoverLetterWriter $writer): JsonResponse
     {
         /** @var User $user */
         $user = $this->getUser();
-        $stored = $user->getAnthropicApiKeyEncrypted();
-        $plain = ($stored && $cipher->isConfigured()) ? $cipher->decrypt($stored) : null;
 
-        return $this->json([
-            'configured' => $plain !== null,
-            'last4' => $plain !== null ? substr($plain, -4) : null,
-            'available' => $cipher->isConfigured(),
-            'lettersRemainingToday' => $writer->remainingToday($user),
-        ]);
+        return $this->json($this->apiKeyStatus($user, $cipher, $writer));
     }
 
-    /** Enregistre la clé après l'avoir fait vérifier par l'API Anthropic. */
+    /** Enregistre la clé après l'avoir fait vérifier par le fournisseur. */
     #[Route('/me/api_key', name: 'api_me_api_key_save', methods: ['PUT'])]
     public function saveApiKey(Request $request, ApiKeyCipher $cipher, CoverLetterWriter $writer, EntityManagerInterface $em): JsonResponse
     {
@@ -78,24 +72,22 @@ final class ApiController extends AbstractController
             return $this->json(['error' => 'L\'enregistrement de clés n\'est pas activé sur ce serveur.'], 503);
         }
         $body = json_decode($request->getContent(), true) ?: [];
+        $provider = (string) ($body['provider'] ?? 'anthropic');
         $key = trim((string) ($body['apiKey'] ?? ''));
-        if (!preg_match('/^sk-ant-[A-Za-z0-9_\-]{20,300}$/', $key)) {
-            return $this->json(['error' => 'Ce n\'est pas une clé API Anthropic (elle commence par « sk-ant- »).'], 400);
-        }
 
         try {
-            $writer->validateKey($key);
+            CoverLetterWriter::checkKeyFormat($provider, $key);
+            $writer->validateKey($provider, $key);
         } catch (CoverLetterException $e) {
             return $this->json(['error' => $e->getMessage()], 400);
         }
 
         /** @var User $user */
         $user = $this->getUser();
-        $user->setAnthropicApiKeyEncrypted($cipher->encrypt($key));
+        $user->setAnthropicApiKeyEncrypted($cipher->encrypt(CoverLetterWriter::encodeCredential($provider, $key)));
         $em->flush();
 
-        return $this->json(['configured' => true, 'last4' => substr($key, -4), 'available' => true,
-            'lettersRemainingToday' => $writer->remainingToday($user)]);
+        return $this->json($this->apiKeyStatus($user, $cipher, $writer));
     }
 
     #[Route('/me/api_key', name: 'api_me_api_key_delete', methods: ['DELETE'])]
@@ -106,8 +98,22 @@ final class ApiController extends AbstractController
         $user->setAnthropicApiKeyEncrypted(null);
         $em->flush();
 
-        return $this->json(['configured' => false, 'last4' => null, 'available' => $cipher->isConfigured(),
-            'lettersRemainingToday' => $writer->remainingToday($user)]);
+        return $this->json($this->apiKeyStatus($user, $cipher, $writer));
+    }
+
+    private function apiKeyStatus(User $user, ApiKeyCipher $cipher, CoverLetterWriter $writer): array
+    {
+        $own = $writer->userCredential($user);
+
+        return [
+            'configured' => $own !== null,
+            'provider' => $own['provider'] ?? null,
+            'last4' => $own !== null ? substr($own['key'], -4) : null,
+            'available' => $cipher->isConfigured(),
+            'lettersRemainingToday' => $writer->remainingToday($user),
+            'providers' => array_map(fn ($id, $p) => ['id' => $id, 'label' => $p['label'], 'console' => $p['console'], 'example' => $p['example']],
+                array_keys(CoverLetterWriter::PROVIDERS), CoverLetterWriter::PROVIDERS),
+        ];
     }
 
     #[Route('/cv', name: 'api_cv_list', methods: ['GET'])]
@@ -219,7 +225,7 @@ final class ApiController extends AbstractController
      * et lettre de motivation. Rien n'est envoyé : l'utilisateur relit puis postule lui-même.
      */
     #[Route('/application/prepare', name: 'api_application_prepare', methods: ['POST'])]
-    public function prepareApplication(Request $request, ApplicationPreparer $preparer): JsonResponse
+    public function prepareApplication(Request $request, ApplicationPreparer $preparer, LoggerInterface $logger): JsonResponse
     {
         /** @var User $user */
         $user = $this->getUser();
@@ -229,12 +235,20 @@ final class ApiController extends AbstractController
         $description = (string) ($body['description'] ?? '');
         $url = isset($body['url']) && preg_match('#^https?://#i', (string) $body['url']) ? (string) $body['url'] : null;
         $cvId = isset($body['cv']) && is_numeric($body['cv']) ? (int) $body['cv'] : null;
+        $withLetter = ($body['withLetter'] ?? true) !== false;
 
         if ($title === '') {
             return $this->json(['error' => 'Le titre de l\'offre est requis.'], 400);
         }
 
-        return $this->json($preparer->prepare($user, $title, $company, $description, $url, $cvId));
+        try {
+            return $this->json($preparer->prepare($user, $title, $company, $description, $url, $cvId, $withLetter));
+        } catch (\Throwable $e) {
+            $logger->error('Préparation de candidature impossible', ['exception' => $e]);
+
+            return $this->json(['error' => sprintf('Préparation impossible (%s : %s)',
+                (new \ReflectionClass($e))->getShortName(), mb_substr($e->getMessage(), 0, 300))], 500);
+        }
     }
 
     #[Route('/generate_cover_letter', name: 'api_generate_cover_letter', methods: ['POST'])]

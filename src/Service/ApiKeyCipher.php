@@ -11,8 +11,9 @@ class ApiKeyCipher
 {
     private ?string $key;
 
-    public function __construct(string $encryptionKey)
+    public function __construct(?string $encryptionKey)
     {
+        $encryptionKey = (string) $encryptionKey;
         $raw = $encryptionKey !== '' ? base64_decode($encryptionKey, true) : false;
         $this->key = ($raw !== false && strlen($raw) === SODIUM_CRYPTO_SECRETBOX_KEYBYTES) ? $raw : null;
     }
