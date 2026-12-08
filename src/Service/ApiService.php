@@ -188,11 +188,6 @@ class ApiService
             return $apiJob->getJobArray();
         }, $response['resultats']);
     }
-    /**
-     * Offres de Google Jobs via l'API JSearch (OpenWeb Ninja ou RapidAPI) : Google agrège Indeed, HelloWork,
-     * Welcome to the Jungle, LinkedIn, les sites carrières des entreprises…
-     * Sans clé (JSEARCH_API_KEY) ou en cas d'erreur (quota atteint…), la source est simplement ignorée.
-     */
     /** Une source peut-elle être interrogée (clé présente sur le serveur) ? */
     public static function isSourceAvailable(string $functionName): bool
     {
@@ -204,6 +199,11 @@ class ApiService
         };
     }
 
+    /**
+     * Offres de Google Jobs via l'API JSearch (OpenWeb Ninja ou RapidAPI) : Google agrège Indeed, HelloWork,
+     * Welcome to the Jungle, LinkedIn, les sites carrières des entreprises…
+     * Sans clé (JSEARCH_API_KEY) ou en cas d'erreur (quota atteint…), la source est simplement ignorée.
+     */
     public function getGoogleJobs(?string $what = null): array
     {
         $key = $_ENV['JSEARCH_API_KEY'] ?? '';
@@ -339,12 +339,13 @@ class ApiService
         // Les sources choisies font aussi partie de la clé : en cocher une nouvelle relance la recherche.
         $sourceIds = array_map(fn ($service) => $service->getId(), $this->userApiSettings->getJobApiServices()->toArray());
         sort($sourceIds);
-        $cacheKey = 'user_api_' . $this->userApiSettings->getUser()->getId() . '_' . md5(json_encode([$serializedUserjobApiSettings, $sourceIds]));
+        $cacheKey = 'user_api_v3_' . $this->userApiSettings->getUser()->getId() . '_' . md5(json_encode([$serializedUserjobApiSettings, $sourceIds]));
 
         $jobs = $this->cache->get($cacheKey, function (ItemInterface $item) use ($secondsUntilMidnight) {
             $item->expiresAfter($secondsUntilMidnight);
 
             $keywords = self::splitKeywords($this->userApiSettings->getWhat()) ?: [''];
+            $excluded = array_filter(array_map('trim', explode(',', (string) $this->userApiSettings->getWhatExclude())));
             $response = [];
 
             foreach ($this->userApiSettings->getJobApiServices() as $userJobApiService) {
@@ -357,6 +358,11 @@ class ApiService
 
                 foreach ($keywords as $keyword) {
                     foreach ($this->{$functionName}($keyword) as $job) {
+                        // Les API cherchent dans tout le texte (liens compris) : on ne garde que les offres
+                        // qui contiennent vraiment le mot-clé et aucun mot exclu dans le titre.
+                        if (!self::jobMatches($job, $keyword, $excluded)) {
+                            continue;
+                        }
                         // Une même offre peut ressortir pour plusieurs mots-clés.
                         $key = ($job['source'] ?? '') . '|' . ($job['id'] ?? $job['link'] ?? count($response));
                         $response[$key] ??= $job;
@@ -364,7 +370,7 @@ class ApiService
                 }
             }
 
-            return array_values($response);
+            return self::removeDuplicates(array_values($response));
         });
 
         $jobs = array_values(array_filter($jobs, fn ($job) => isset($job['created'])));
@@ -376,6 +382,73 @@ class ApiService
 
             return $job;
         }, $jobs);
+    }
+
+    /**
+     * Une même annonce publiée sur plusieurs plateformes (ou deux fois sur la même) n'est gardée qu'une fois :
+     * même intitulé et même entreprise, ou même lieu quand l'entreprise n'est pas indiquée.
+     */
+    private static function removeDuplicates(array $jobs): array
+    {
+        $noInfo = self::normalizeText((new ApiJob())->getNoInfoStr());
+        $unique = [];
+        foreach ($jobs as $job) {
+            $title = preg_replace('~\s*\(?\b[hf]\s*/\s*[hf]\b\)?~', '', self::normalizeText((string) ($job['title'] ?? '')));
+            $title = trim(preg_replace('~[^a-z0-9]+~', ' ', $title));
+            $company = trim(preg_replace('~[^a-z0-9]+~', ' ', self::normalizeText((string) ($job['company'] ?? ''))));
+            if ($company === '' || $company === trim(preg_replace('~[^a-z0-9]+~', ' ', $noInfo))) {
+                $company = 'lieu:' . trim(preg_replace('~[^a-z0-9]+~', ' ', self::normalizeText((string) ($job['location'] ?? ''))));
+            }
+            $unique[$title . '|' . $company] ??= $job;
+        }
+
+        return array_values($unique);
+    }
+
+    /** Texte en minuscules, sans accents ni liens, pour comparer des mots. */
+    private static function normalizeText(string $text): string
+    {
+        $text = preg_replace('~(https?://|www\.)\S+|\S+\.(php|html?|aspx?)\b~iu', ' ', strip_tags($text));
+        $text = mb_strtolower(html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        $ascii = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text);
+
+        return $ascii === false ? $text : $ascii;
+    }
+
+    private static function containsWord(string $haystack, string $word): bool
+    {
+        // Début de mot seulement : "developpeur" trouve aussi "developpeurs".
+        return (bool) preg_match('~(?<![a-z0-9])' . preg_quote($word, '~') . '~', $haystack);
+    }
+
+    /**
+     * L'offre contient-elle au moins un mot du mot-clé (titre ou description) et aucun mot exclu dans son titre ?
+     *
+     * @param string[] $excluded
+     */
+    public static function jobMatches(array $job, string $keyword, array $excluded = []): bool
+    {
+        $title = self::normalizeText((string) ($job['title'] ?? ''));
+        foreach ($excluded as $word) {
+            $word = trim(self::normalizeText($word));
+            if ($word !== '' && self::containsWord($title, $word)) {
+                return false;
+            }
+        }
+
+        $words = preg_split('~[\s,]+~', self::normalizeText($keyword), -1, PREG_SPLIT_NO_EMPTY);
+        if (!$words) {
+            return true;
+        }
+        // Au moins un des mots suffit ("Developpeur Web" garde les "Développeur Full Stack").
+        $text = $title . ' ' . self::normalizeText((string) ($job['description'] ?? ''));
+        foreach ($words as $word) {
+            if (self::containsWord($text, $word)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function findClosestValue($value, $array)

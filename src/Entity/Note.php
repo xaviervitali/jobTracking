@@ -53,6 +53,11 @@ class Note
     #[AttributeGroups(["note:read", "note:write"])]
     private ?string $color = null;
 
+    /** Note épinglée en haut du tableau de notes. */
+    #[ORM\Column(options: ['default' => false])]
+    #[AttributeGroups(["note:read", "note:write"])]
+    private bool $pinned = false;
+
     public function getId(): ?int
     {
         return $this->id;
@@ -115,6 +120,18 @@ class Note
     public function setColor(?string $color): static
     {
         $this->color = $color;
+
+        return $this;
+    }
+
+    public function isPinned(): bool
+    {
+        return $this->pinned;
+    }
+
+    public function setPinned(bool $pinned): static
+    {
+        $this->pinned = $pinned;
 
         return $this;
     }

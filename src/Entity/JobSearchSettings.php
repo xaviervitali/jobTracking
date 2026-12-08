@@ -56,7 +56,7 @@ class JobSearchSettings
     private ?string $whatExclude = null;
 
 
-    #[ORM\OneToOne(inversedBy: 'apiSettings', cascade: ['persist', 'remove'])]
+    #[ORM\OneToOne(inversedBy: 'jobSearchSettings', cascade: ['persist', 'remove'])]
     
     private ?User $user = null;
 
