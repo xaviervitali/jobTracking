@@ -7,6 +7,7 @@ use App\Repository\CVRepository;
 use App\Repository\UserRepository;
 use App\Entity\User;
 use App\Service\ApiKeyCipher;
+use App\Repository\JobApiServicesRepository;
 use App\Service\ApiService;
 use App\Service\ApplicationPreparer;
 use App\Service\JobImportException;
@@ -114,6 +115,72 @@ final class ApiController extends AbstractController
             'providers' => array_map(fn ($id, $p) => ['id' => $id, 'label' => $p['label'], 'console' => $p['console'], 'example' => $p['example']],
                 array_keys(CoverLetterWriter::PROVIDERS), CoverLetterWriter::PROVIDERS),
         ];
+    }
+
+    /** Plateformes de recherche d'offres, avec celles que l'utilisateur a choisies. */
+    #[Route('/me/job_sources', name: 'api_me_job_sources', methods: ['GET'])]
+    public function getJobSources(JobApiServicesRepository $repository): JsonResponse
+    {
+        /** @var User $user */
+        $user = $this->getUser();
+
+        return $this->json($this->jobSourcesFor($user, $repository));
+    }
+
+    #[Route('/me/job_sources', name: 'api_me_job_sources_save', methods: ['PUT'])]
+    public function saveJobSources(Request $request, JobApiServicesRepository $repository, EntityManagerInterface $em): JsonResponse
+    {
+        /** @var User $user */
+        $user = $this->getUser();
+        $settings = $user->getJobSearchSettings();
+        if (!$settings) {
+            return $this->json(['error' => 'Enregistre d\'abord tes préférences de recherche.'], 400);
+        }
+        $body = json_decode($request->getContent(), true) ?: [];
+        $wanted = array_map('intval', (array) ($body['ids'] ?? []));
+        if (!$wanted) {
+            return $this->json(['error' => 'Choisis au moins une plateforme.'], 400);
+        }
+
+        foreach ($repository->findAll() as $service) {
+            $selected = in_array($service->getId(), $wanted, true) && ApiService::isSourceAvailable($service->getFunctionName());
+            if ($selected) {
+                $service->addJobSearchSetting($settings);
+            } else {
+                $service->removeJobSearchSetting($settings);
+            }
+        }
+        $em->flush();
+        $em->refresh($settings);
+
+        return $this->json($this->jobSourcesFor($user, $repository));
+    }
+
+    private function jobSourcesFor(User $user, JobApiServicesRepository $repository): array
+    {
+        $selected = [];
+        foreach ($user->getJobSearchSettings()?->getJobApiServices() ?? [] as $service) {
+            $selected[$service->getId()] = true;
+        }
+        $sources = [];
+        $seen = [];
+        foreach ($repository->findBy([], ['id' => 'ASC']) as $service) {
+            // Une même plateforme enregistrée deux fois n'apparaît qu'une fois.
+            if (isset($seen[$service->getFunctionName()])) {
+                continue;
+            }
+            $seen[$service->getFunctionName()] = true;
+            $sources[] = [
+                'id' => $service->getId(),
+                'name' => $service->getName(),
+                'description' => $service->getDescription(),
+                'url' => $service->getUrl(),
+                'enabled' => isset($selected[$service->getId()]),
+                'available' => ApiService::isSourceAvailable($service->getFunctionName()),
+            ];
+        }
+
+        return $sources;
     }
 
     #[Route('/cv', name: 'api_cv_list', methods: ['GET'])]

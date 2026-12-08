@@ -188,6 +188,92 @@ class ApiService
             return $apiJob->getJobArray();
         }, $response['resultats']);
     }
+    /**
+     * Offres de Google Jobs via l'API JSearch (OpenWeb Ninja ou RapidAPI) : Google agrège Indeed, HelloWork,
+     * Welcome to the Jungle, LinkedIn, les sites carrières des entreprises…
+     * Sans clé (JSEARCH_API_KEY) ou en cas d'erreur (quota atteint…), la source est simplement ignorée.
+     */
+    /** Une source peut-elle être interrogée (clé présente sur le serveur) ? */
+    public static function isSourceAvailable(string $functionName): bool
+    {
+        return match ($functionName) {
+            'getGoogleJobs' => ($_ENV['JSEARCH_API_KEY'] ?? '') !== '',
+            'getJoobleJobs' => ($_ENV['JOOBLE_API'] ?? '') !== '',
+            'getAdzunaJobs' => ($_ENV['ADZUNA_API_ID'] ?? '') !== '' && ($_ENV['ADZUNA_API_KEY'] ?? '') !== '',
+            default => method_exists(self::class, $functionName),
+        };
+    }
+
+    public function getGoogleJobs(?string $what = null): array
+    {
+        $key = $_ENV['JSEARCH_API_KEY'] ?? '';
+        if ($key === '') {
+            return [];
+        }
+
+        $city = $this->userApiSettings->getCity()?->getLabel();
+        $what = $what ?? $this->userApiSettings->getWhat();
+        $days = intval($this->userApiSettings->getMaxDaysOld()) ?: 8;
+        $params = [
+            'query' => trim($what . ($city ? ' in ' . ucwords(mb_strtolower($city)) : '')),
+            'country' => 'fr',
+            'page' => 1,
+            'num_pages' => 1,
+            'date_posted' => $days <= 1 ? 'today' : ($days <= 3 ? '3days' : ($days <= 7 ? 'week' : 'month')),
+        ];
+        if ($this->userApiSettings->getDistance()) {
+            $params['radius'] = $this->userApiSettings->getDistance();
+        }
+
+        try {
+            // Clé OpenWeb Ninja (« ak_… », éditeur de JSearch) ou clé RapidAPI.
+            $response = str_starts_with($key, 'ak_')
+                ? $this->sendRequest('https://api.openwebninja.com/jsearch/search', $params, [
+                    'x-api-key' => $key,
+                    'Accept' => 'application/json',
+                ])
+                : $this->sendRequest('https://jsearch.p.rapidapi.com/search', $params, [
+                    'X-RapidAPI-Key' => $key,
+                    'X-RapidAPI-Host' => 'jsearch.p.rapidapi.com',
+                    'Accept' => 'application/json',
+                ]);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $exclude = self::splitKeywords($this->userApiSettings->getWhatExclude());
+        $jobs = [];
+        foreach ($response['data'] ?? [] as $job) {
+            $title = (string) ($job['job_title'] ?? '');
+            if ($title === '' || empty($job['job_apply_link'])) {
+                continue;
+            }
+            foreach ($exclude as $word) {
+                if (mb_stripos($title, $word) !== false) {
+                    continue 2;
+                }
+            }
+            $apiJob = new ApiJob;
+            $location = trim(($job['job_city'] ?? '') ?: ($job['job_state'] ?? ''));
+            $apiJob
+                // Le site d'origine (Indeed, Welcome to the Jungle…) est plus parlant que « Google ».
+                ->setSource($job['job_publisher'] ?? 'Google Jobs')
+                ->setTitle($title)
+                ->setCompany($job['employer_name'] ?? $apiJob->getNoInfoStr())
+                ->setLocation($location !== '' ? $location : $apiJob->getNoInfoStr())
+                ->setDescription($job['job_description'] ?? $apiJob->getNoInfoStr())
+                ->setLink($job['job_apply_link'])
+                ->setCreated($job['job_posted_at_datetime_utc'] ?? 'now')
+                ->setId('gj_' . ($job['job_id'] ?? md5($job['job_apply_link'])))
+                ->setTypeContrat($job['job_employment_type'] ?? $apiJob->getNoInfoStr())
+                ->setLogo('')
+            ;
+            $jobs[] = $apiJob->getJobArray();
+        }
+
+        return $jobs;
+    }
+
     private function sendRequest(string $url, array $params = [], array $headers = [], $method = 'get'): array
     {
         $client = new Client();
@@ -250,7 +336,10 @@ class ApiService
 
         // Les paramètres font partie de la clé : modifier sa recherche crée une nouvelle
         // entrée en cache au lieu de rappeler les API à chaque requête jusqu'à minuit.
-        $cacheKey = 'user_api_' . $this->userApiSettings->getUser()->getId() . '_' . md5(json_encode($serializedUserjobApiSettings));
+        // Les sources choisies font aussi partie de la clé : en cocher une nouvelle relance la recherche.
+        $sourceIds = array_map(fn ($service) => $service->getId(), $this->userApiSettings->getJobApiServices()->toArray());
+        sort($sourceIds);
+        $cacheKey = 'user_api_' . $this->userApiSettings->getUser()->getId() . '_' . md5(json_encode([$serializedUserjobApiSettings, $sourceIds]));
 
         $jobs = $this->cache->get($cacheKey, function (ItemInterface $item) use ($secondsUntilMidnight) {
             $item->expiresAfter($secondsUntilMidnight);
