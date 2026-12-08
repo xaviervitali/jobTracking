@@ -227,18 +227,34 @@ class ApiService
             $params['radius'] = $this->userApiSettings->getDistance();
         }
 
+        // Le forfait JSearch est petit (200 requêtes / mois) : une même recherche n'est faite qu'une fois
+        // par 24 h, tous utilisateurs confondus, et un plafond mensuel coupe la source avant le dépassement.
         try {
-            // Clé OpenWeb Ninja (« ak_… », éditeur de JSearch) ou clé RapidAPI.
-            $response = str_starts_with($key, 'ak_')
-                ? $this->sendRequest('https://api.openwebninja.com/jsearch/search', $params, [
-                    'x-api-key' => $key,
-                    'Accept' => 'application/json',
-                ])
-                : $this->sendRequest('https://jsearch.p.rapidapi.com/search', $params, [
-                    'X-RapidAPI-Key' => $key,
-                    'X-RapidAPI-Host' => 'jsearch.p.rapidapi.com',
-                    'Accept' => 'application/json',
-                ]);
+            $response = $this->cache->get('jsearch_' . md5(json_encode($params)), function (ItemInterface $item) use ($key, $params) {
+                $item->expiresAfter(86400);
+                if ($this->jsearchCount() >= self::jsearchMonthlyLimit()) {
+                    throw new \RuntimeException('Quota JSearch du mois atteint.');
+                }
+                $this->jsearchIncrement();
+
+                // Clé OpenWeb Ninja (« ak_… », éditeur de JSearch) ou clé RapidAPI.
+                $response = str_starts_with($key, 'ak_')
+                    ? $this->sendRequest('https://api.openwebninja.com/jsearch/search', $params, [
+                        'x-api-key' => $key,
+                        'Accept' => 'application/json',
+                    ])
+                    : $this->sendRequest('https://jsearch.p.rapidapi.com/search', $params, [
+                        'X-RapidAPI-Key' => $key,
+                        'X-RapidAPI-Host' => 'jsearch.p.rapidapi.com',
+                        'Accept' => 'application/json',
+                    ]);
+                if (!isset($response['data'])) {
+                    // Erreur : rien en cache, on retentera plus tard.
+                    throw new \RuntimeException('Réponse JSearch invalide.');
+                }
+
+                return ['data' => $response['data']];
+            });
         } catch (\Throwable) {
             return [];
         }
@@ -274,6 +290,32 @@ class ApiService
         }
 
         return $jobs;
+    }
+
+    /** Plafond mensuel de requêtes JSearch (un peu sous le forfait, par sécurité). */
+    private static function jsearchMonthlyLimit(): int
+    {
+        return (int) ($_ENV['JSEARCH_MONTHLY_LIMIT'] ?? 190);
+    }
+
+    private function jsearchCount(): int
+    {
+        return (int) $this->cache->get('jsearch_count_' . date('Ym'), function (ItemInterface $item) {
+            $item->expiresAfter(40 * 86400);
+
+            return 0;
+        });
+    }
+
+    private function jsearchIncrement(): void
+    {
+        $value = $this->jsearchCount() + 1;
+        $this->cache->delete('jsearch_count_' . date('Ym'));
+        $this->cache->get('jsearch_count_' . date('Ym'), function (ItemInterface $item) use ($value) {
+            $item->expiresAfter(40 * 86400);
+
+            return $value;
+        });
     }
 
     private function sendRequest(string $url, array $params = [], array $headers = [], $method = 'get'): array
@@ -358,11 +400,23 @@ class ApiService
                     continue;
                 }
 
-                foreach ($keywords as $keyword) {
-                    foreach ($this->{$functionName}($keyword) as $job) {
+                // Google Jobs comprend « OR » : une seule requête pour tous les mots-clés économise le quota JSearch.
+                $searches = $functionName === 'getGoogleJobs' && count($keywords) > 1
+                    ? [implode(' OR ', array_map(fn ($k) => str_contains($k, ' ') ? '"' . $k . '"' : $k, $keywords))]
+                    : $keywords;
+
+                foreach ($searches as $search) {
+                    foreach ($this->{$functionName}($search) as $job) {
                         // Les API cherchent dans tout le texte (liens compris) : on ne garde que les offres
-                        // qui contiennent vraiment le mot-clé et aucun mot exclu dans le titre.
-                        if (!self::jobMatches($job, $keyword, $excluded)) {
+                        // qui contiennent vraiment un des mots-clés et aucun mot exclu dans le titre.
+                        $matches = false;
+                        foreach ($searches === $keywords ? [$search] : $keywords as $keyword) {
+                            if (self::jobMatches($job, $keyword, $excluded)) {
+                                $matches = true;
+                                break;
+                            }
+                        }
+                        if (!$matches) {
                             continue;
                         }
                         // Une même offre peut ressortir pour plusieurs mots-clés.
