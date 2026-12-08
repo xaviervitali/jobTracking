@@ -7,6 +7,7 @@ use ApiPlatform\Doctrine\Orm\Extension\QueryItemExtensionInterface;
 use ApiPlatform\Doctrine\Orm\Util\QueryNameGeneratorInterface;
 use ApiPlatform\Metadata\Operation;
 use App\Entity\AddressBook;
+use App\Entity\AgendaEvent;
 use App\Entity\CV;
 use App\Entity\Job;
 use App\Entity\JobSearchSettings;
@@ -20,7 +21,7 @@ use Symfony\Bundle\SecurityBundle\Security;
  */
 final class CurrentUserExtension implements QueryCollectionExtensionInterface, QueryItemExtensionInterface
 {
-    private const USER_ENTITIES = [Job::class, JobTracking::class, Note::class, AddressBook::class, CV::class, JobSearchSettings::class];
+    private const USER_ENTITIES = [Job::class, JobTracking::class, Note::class, AddressBook::class, CV::class, JobSearchSettings::class, AgendaEvent::class];
 
     public function __construct(private Security $security) {}
 

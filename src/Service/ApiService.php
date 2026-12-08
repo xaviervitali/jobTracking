@@ -52,6 +52,8 @@ class ApiService
             'radius' => $this->userApiSettings->getDistance(),
             "companysearch" => "false",
             "page" => "1",
+            // Sans cette date, Jooble renvoie aussi des offres de plusieurs mois.
+            'datecreatedfrom' => (new DateTime('-' . $this->maxDaysOld() . ' days'))->format('Y-m-d'),
         ];
 
         $url = 'https://fr.jooble.org/api/' . $_ENV['JOOBLE_API'];
@@ -373,7 +375,9 @@ class ApiService
             return self::removeDuplicates(array_values($response));
         });
 
-        $jobs = array_values(array_filter($jobs, fn ($job) => isset($job['created'])));
+        // Filtre commun : aucune offre plus ancienne que la limite choisie, quelle que soit la source.
+        $limit = new DateTime('-' . $this->maxDaysOld() . ' days midnight');
+        $jobs = array_values(array_filter($jobs, fn ($job) => isset($job['created']) && $job['created'] >= $limit));
 
         usort($jobs, fn ($jobA, $jobB) => $jobB['created'] <=> $jobA['created']);
 
@@ -449,6 +453,14 @@ class ApiService
         }
 
         return false;
+    }
+
+    /** Ancienneté maximale des offres, en jours (8 par défaut). */
+    private function maxDaysOld(): int
+    {
+        $days = intval($this->userApiSettings->getMaxDaysOld());
+
+        return $days > 0 ? $days : 8;
     }
 
     private function findClosestValue($value, $array)
